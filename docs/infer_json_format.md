@@ -323,3 +323,21 @@ against the prediction.
 
 The summary JSON includes confidence metrics such as `plddt`, `gpde`, `ptm`,
 `iptm`, clash flags, and `ranking_score` when available.
+
+## Annotated fixed assemblies
+
+`opendde.data.inference.json_maker.annotated_cif_to_input_json(path)` reads one materialized
+assembly, preserving chain IDs, modifications and inter-residue covalent bond orders.
+`_msa_paths_by_chain_id` supplies protein/RNA alignments; `_template_hits_by_chain_id`
+supplies protein HHR/A3M hit files. Relative paths resolve beside the CIF.
+
+`_condition_coordinate_1_atom` supplies exact protein atom targets, including backbone-only masks
+and gapped selections. Unselected coordinates are excluded; terminal OXT is outside the model's
+atom37 template vocabulary. Normalize internal-coordinate groups to one frame per chain first.
+A chain may have coordinate templates or template hits, not both. Use
+`build_predict_config(use_template=True, require_templates=True)` to fail if any requested chain
+has no observed template atoms after native filtering. Templates are soft, per-chain inputs,
+not constraints on global placement or docking.
+
+An optional integer `bondOrder` on a JSON covalent bond preserves single (1, the default), double
+(2) or triple (3) order in topology and output mmCIF. The network consumes token connectivity.
