@@ -341,3 +341,7 @@ not constraints on global placement or docking.
 
 An optional integer `bondOrder` on a JSON covalent bond preserves single (1, the default), double
 (2) or triple (3) order in topology and output mmCIF. The network consumes token connectivity.
+
+Annotated CIF inputs preserve polymer residue gaps in `residueIndex`, one integer per
+sequence residue. These indices affect positional features; template, MSA and bond
+positions still address the compact sequence. JSON inputs may supply this optional field too.
