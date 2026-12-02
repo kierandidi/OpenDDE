@@ -262,13 +262,6 @@ def test_empty_templates_expose_no_geometry_to_the_template_embedder(monkeypatch
 
 
 @_NEEDS_CCD
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="template inputs with a real template still pad template_aatype with 0 "
-    "and emit no template_token_mask/template_visibility_id; remove this marker "
-    "when the real-template path is aligned with training",
-)
 def test_inference_with_a_template_pads_with_training_empty_templates(
     monkeypatch, tmp_path
 ):

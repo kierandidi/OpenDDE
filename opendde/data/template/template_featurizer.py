@@ -11,12 +11,17 @@ from opendde.data.constants import (
     LIGAND_CHAIN_TYPES,
     PROTEIN_CHAIN,
     RNA_CHAIN,
+    STD_RESIDUES_WITH_GAP,
 )
 from opendde.data.msa.msa_utils import (
     get_safe_entity_id_for_template_copy,
     map_to_standard,
 )
-from opendde.data.template.template_parser import HHRParser, HmmsearchA3MParser
+from opendde.data.template.template_parser import (
+    HHRParser,
+    HmmsearchA3MParser,
+    encode_template_restype,
+)
 from opendde.data.template.template_utils import (
     TEMPLATE_FEATURES,
     DistogramFeaturesConfig,
@@ -113,7 +118,9 @@ class TemplateFeatureAssemblyLine:
         # Pad the number of templates to max_templates for each chain to allow concatenation
         for chain in np_chains_list:
             chain["template_aatype"] = pad_to(
-                chain["template_aatype"], (self.max_templates, None)
+                chain["template_aatype"],
+                (self.max_templates, None),
+                constant_values=STD_RESIDUES_WITH_GAP["-"],
             )
             chain["template_atom_positions"] = pad_to(
                 chain["template_atom_positions"],
@@ -228,6 +235,8 @@ class InferenceTemplateFeaturizer:
         atom_array: AtomArray,
         use_template: bool = True,
         online_template_featurizer: Optional[TemplateHitFeaturizer] = None,
+        *,
+        require_templates: bool = False,
     ) -> Dict[str, np.ndarray]:
         """
         Generates template features during inference.
@@ -246,6 +255,7 @@ class InferenceTemplateFeaturizer:
         else:
             logger.debug("Building empty template feature placeholders")
         template_meta_infos = {}
+        required_chains = {}
         curr_asym_id = 0
 
         for eid, info in enumerate(bioassembly):
@@ -271,7 +281,35 @@ class InferenceTemplateFeaturizer:
             elif "ion" in info:
                 count, ctype = info["ion"]["count"], LIGAND_CHAIN_TYPES
 
-            templates = []
+            direct = info.get("proteinChain", {}).get("templates", [])
+            if direct and t_path:
+                raise ValueError(
+                    "Choose coordinate templates or template hits per chain"
+                )
+            if require_templates and (direct or t_path) and not use_template:
+                raise ValueError("Requested templates are disabled")
+            templates = (
+                [
+                    {
+                        "template_all_atom_positions": np.asarray(
+                            t["atomPositions"], dtype=np.float32
+                        ),
+                        "template_all_atom_masks": np.asarray(
+                            t["atomMask"], dtype=np.int32
+                        ),
+                        "template_aatype": np.asarray(
+                            encode_template_restype(PROTEIN_CHAIN, t["sequence"]),
+                            dtype=np.int32,
+                        ),
+                        "template_sequence": t["sequence"].encode(),
+                        "template_domain_names": b"annotated",
+                        "template_release_date": b"1970-01-01",
+                    }
+                    for t in direct
+                ]
+                if use_template
+                else []
+            )
             if t_path and use_template and online_template_featurizer:
                 assert ctype == PROTEIN_CHAIN, "Only protein templates are supported."
                 with open(t_path, "r") as f:
@@ -310,13 +348,16 @@ class InferenceTemplateFeaturizer:
                     "chain_entity_type": ctype,
                     "templates": templates,
                 }
+                if require_templates and (t_path or direct):
+                    required_chains[aid] = template_meta_infos[aid]["chain_id"]
             curr_asym_id += count
 
         # Without any real template (always so for use_template=False) return no
         # features: InferenceFeaturizer then builds the dummy template features,
         # the 4 empty templates (aatype 31, token mask False) training feeds.
-        # Assembling "empty" ones here pads aatype with 0 and drops the token mask.
-        if not any(info["templates"] for info in template_meta_infos.values()):
+        if not required_chains and not any(
+            info["templates"] for info in template_meta_infos.values()
+        ):
             return {}
 
         # Coordinate mapping
@@ -324,8 +365,19 @@ class InferenceTemplateFeaturizer:
         std_idxs = map_to_standard(ca.asym_id_int, ca.res_id, template_meta_infos)
 
         # Assemble features
-        return (
-            TemplateFeatureAssemblyLine(max_templates=4)
-            .assemble(template_meta_infos, std_idxs)
-            .as_opendde_dict()
+        features = TemplateFeatureAssemblyLine(max_templates=4).assemble(
+            template_meta_infos, std_idxs
         )
+        for aid, chain in required_chains.items():
+            observed = int(features.atom_mask[:, ca.asym_id_int == aid].sum())
+            if not observed:
+                raise ValueError(f"No observed template atoms for chain {chain}")
+            logger.info(
+                "Chain %s: %d observed template atom positions", chain, observed
+            )
+        result = features.as_opendde_dict()
+        result["template_token_mask"] = features.atom_mask.any(axis=-1)
+        result["template_visibility_id"] = np.broadcast_to(
+            ca.asym_id_int, features.aatype.shape
+        ).copy()
+        return result

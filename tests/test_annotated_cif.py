@@ -1,0 +1,112 @@
+import gzip
+from pathlib import Path
+
+import pytest
+from biotite.sequence import ProteinSequence
+from biotite.structure.io.pdbx import CIFCategory, CIFFile
+
+from opendde.data.inference.json_maker import annotated_cif_to_input_json, ccd
+
+
+def test_annotated_cif_resolves_chain_files_and_preserves_disulfide(
+    tmp_path, monkeypatch
+):
+    # This fixture contains only standard amino acids. Keep the unit test independent of a model installation.
+    monkeypatch.setattr(ccd, "get_one_letter_code", ProteinSequence.convert_letter_3to1)
+    monkeypatch.setattr(ccd, "get_mol_type", lambda _: "protein")
+    cif = CIFFile.read(
+        Path(__file__).resolve().parents[1] / "examples/cofold/structures/2lwu.cif"
+    )
+    source = tmp_path / "fixed.cif"
+    cif.write(source)
+    with pytest.raises(ValueError, match="cyclic"):
+        annotated_cif_to_input_json(source)
+
+    # Keep the deposited disulfide, leaving an open backbone.
+    links = cif.block["struct_conn"]
+    keep = links["conn_type_id"].as_array() == "disulf"
+    cif.block["struct_conn"] = CIFCategory(
+        {key: col.as_array()[keep] for key, col in links.items()}
+    )
+    cif.block["template_hits_by_chain_id"] = CIFCategory({"A": ["hits.hhr"]})
+    cif.block["msa_paths_by_chain_id"] = CIFCategory({"A": ["query.a3m.gz"]})
+    (tmp_path / "hits.hhr").touch()
+    with gzip.open(tmp_path / "query.a3m.gz", "wt") as out:
+        out.write(">query\nGLC\n")
+    cif.write(source)
+    job = annotated_cif_to_input_json(source)
+    chain = job["sequences"][0]["proteinChain"]
+    assert chain["id"] == ["A"]
+    assert chain["templatesPath"] == str(tmp_path / "hits.hhr")
+    assert chain["unpairedMsa"] == ">query\nGLC\n"
+    (bond,) = job["covalent_bonds"]
+    assert {bond["position1"], bond["position2"]} == {3, 12}
+    assert bond["atom1"] == bond["atom2"] == "SG"
+
+    cif.block["template_hits_by_chain_id"] = CIFCategory({"B": ["hits.hhr"]})
+    cif.write(source)
+    with pytest.raises(ValueError, match="chain B"):
+        annotated_cif_to_input_json(source)
+
+
+def test_coordinate_targets_reach_final_template_features(tmp_path, monkeypatch):
+    import numpy as np
+
+    from opendde.data.template.template_featurizer import InferenceTemplateFeaturizer
+    from tests.test_inference_template_msa_features import _protein
+
+    monkeypatch.setattr(ccd, "get_one_letter_code", ProteinSequence.convert_letter_3to1)
+    monkeypatch.setattr(ccd, "get_mol_type", lambda _: "protein")
+    cif = CIFFile.read(
+        Path(__file__).resolve().parents[1] / "examples/cofold/structures/2lwu.cif"
+    )
+    del cif.block["struct_conn"]
+    sites = cif.block["atom_site"]
+    first = sites["pdbx_PDB_model_num"].as_array(int) == 1
+    sites = CIFCategory({key: value.as_array()[first] for key, value in sites.items()})
+    cif.block["atom_site"] = sites
+    selected = np.isin(sites["label_seq_id"].as_array(int), [3, 7, 12]) & np.isin(
+        sites["label_atom_id"].as_array(), ["N", "CA", "C", "O"]
+    )
+    rows = np.flatnonzero(selected)[::-1]
+    coords = {"idx0": rows}
+    for i, axis in enumerate("xyz"):
+        coords[f"val{i}"] = sites[f"Cartn_{axis}"].as_array(float)[rows] + 10
+    cif.block["condition_coordinate_1_atom"] = CIFCategory(coords)
+    source = tmp_path / "input.cif"
+    cif.write(source)
+    job = annotated_cif_to_input_json(source)
+    entity = job["sequences"][0]["proteinChain"]
+    atoms = _protein("A", 0, "A" * len(entity["sequence"]))
+    features = InferenceTemplateFeaturizer.make_template_feature(
+        job["sequences"], atoms, require_templates=True
+    )
+    mask = features["template_atom_mask"]
+    assert mask.sum() == len(rows)
+    assert not mask[1:].any()
+    assert not mask[:, :, 4:].any()  # N, CA, C, O only in dense atom order.
+    ca = sites["label_atom_id"].as_array()[rows] == "CA"
+    positions = sites["label_seq_id"].as_array(int)[rows][ca] - 1
+    expected = np.column_stack([coords[f"val{i}"][ca] for i in range(3)])
+    np.testing.assert_allclose(
+        features["template_atom_positions"][0, positions, 1], expected, atol=0.001
+    )
+    # Missing hits on a second chain must not be hidden by this valid template.
+    from biotite.structure import concatenate
+
+    other = _protein("B", 1, "A" * len(entity["sequence"]))
+    missing = tmp_path / "empty.hhr"
+    missing.touch()
+    job["sequences"].append(
+        {
+            "proteinChain": {
+                "sequence": "A" * len(entity["sequence"]),
+                "count": 1,
+                "templatesPath": str(missing),
+            }
+        }
+    )
+    with pytest.raises(ValueError, match="No observed template atoms for chain B"):
+        InferenceTemplateFeaturizer.make_template_feature(
+            job["sequences"], concatenate([atoms, other]), require_templates=True
+        )

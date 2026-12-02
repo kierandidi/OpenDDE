@@ -244,6 +244,7 @@ def build_predict_config(
     enable_tf32: bool = True,
     deterministic: bool = False,
     use_template: bool = False,
+    require_templates: bool = False,
     use_rna_msa: bool = False,
     need_atom_confidence: bool = True,
     kalign_binary_path: Optional[str] = None,
@@ -279,6 +280,7 @@ def build_predict_config(
     configs.enable_tf32 = enable_tf32
     configs.deterministic = deterministic
     configs.use_template = use_template
+    configs.require_templates = require_templates
     configs.use_rna_msa = use_rna_msa
     configs.need_atom_confidence = need_atom_confidence
     configs.sample_diffusion.guidance["enable"] = use_tfg_guidance

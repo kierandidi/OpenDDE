@@ -107,6 +107,7 @@ class InferenceFeaturizer:
             atom_array=atom_array,
             use_template=self.use_template,
             online_template_featurizer=self.online_template_featurizer,
+            require_templates=self.configs.get("require_templates", False),
         )
         # Make dummy features for not implemented features
         dummy_feats = []
