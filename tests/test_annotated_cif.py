@@ -5,7 +5,8 @@ import pytest
 from biotite.sequence import ProteinSequence
 from biotite.structure.io.pdbx import CIFCategory, CIFFile
 
-from opendde.data.inference.json_maker import annotated_cif_to_input_json, ccd
+from opendde.data.core import ccd
+from opendde.data.inference.annotated_cif import annotated_cif_to_input_json
 
 
 def test_annotated_cif_resolves_chain_files_and_preserves_disulfide(

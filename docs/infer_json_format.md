@@ -326,7 +326,9 @@ The summary JSON includes confidence metrics such as `plddt`, `gpde`, `ptm`,
 
 ## Annotated fixed assemblies
 
-`opendde.data.inference.json_maker.annotated_cif_to_input_json(path)` reads one materialized
+The format adapter is one module, independent of RFD4 and runtime launchers.
+
+[`annotated_cif_to_input_json(path)`](../opendde/data/inference/annotated_cif.py) reads one materialized
 assembly, preserving chain IDs, modifications and inter-residue covalent bond orders.
 `_msa_paths_by_chain_id` supplies protein/RNA alignments; `_template_hits_by_chain_id`
 supplies protein HHR/A3M hit files. Relative paths resolve beside the CIF.
