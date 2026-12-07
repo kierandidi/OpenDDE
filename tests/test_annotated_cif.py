@@ -126,3 +126,29 @@ def test_coordinate_targets_reach_final_template_features(tmp_path, monkeypatch)
         InferenceTemplateFeaturizer.make_template_feature(
             job["sequences"], concatenate([atoms, other]), require_templates=True
         )
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (["identical_prefix:alpha", "identical_prefix:beta", "identical_prefix:alpha"],
+         ["identical_prefix:alpha", "identical_prefix:beta", "identical_prefix:alpha.1"]),
+        (["A", "B", "A", "A.1"], ["A", "B", "A.2", "A.1"]),
+    ],
+)
+def test_chain_names_survive_shared_prefixes_and_copy_suffixes(source, expected):
+    import numpy as np
+    from biotite.structure import AtomArray, BondList
+    from opendde.data.core.parser import AddAtomArrayAnnot
+
+    atoms = AtomArray(len(source))
+    atoms.set_annotation("chain_id", np.array(source))
+    atoms.set_annotation("label_entity_id", np.full(len(source), "1"))
+    atoms.res_id[:] = 1
+    edges = [[i, i + 1, 1] for i in range(len(source) - 1)]
+    atoms.bonds = BondList(len(source), np.array(edges))
+    result = AddAtomArrayAnnot.unique_chain_and_add_ids(atoms)
+    assert result.chain_id.tolist() == expected
+    assert result.asym_id_int.tolist() == list(range(len(source)))
+    assert result.sym_id_int.tolist() == list(range(len(source)))
+    assert result.bonds.as_array().tolist() == edges
