@@ -216,6 +216,7 @@ def annotated_cif_to_input_json(
     _coordinate_templates(block, atoms, positions, chains)
     return {
         "name": sample_name or path.stem,
+        "preserveMse": True,
         "sequences": sequences,
         "covalent_bonds": _fixed_assembly_bonds(atoms, positions, chains),
     }

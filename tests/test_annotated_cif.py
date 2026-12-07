@@ -126,3 +126,24 @@ def test_coordinate_targets_reach_final_template_features(tmp_path, monkeypatch)
         InferenceTemplateFeaturizer.make_template_feature(
             job["sequences"], concatenate([atoms, other]), require_templates=True
         )
+
+
+@pytest.mark.parametrize("preserve", [False, True])
+def test_fixed_selenomethionine_keeps_selenium(monkeypatch, preserve):
+    from biotite.structure.info import residue
+    from opendde.data.inference import json_to_feature as native
+
+    atoms = residue("MSE")
+    atoms = atoms[atoms.element != "H"]
+    builder = object.__new__(native.SampleDictToFeatures)
+    builder.single_sample_dict = {"preserveMse": True} if preserve else {}
+    builder.entity_poly_type = {"1": "polypeptide(L)"}
+    monkeypatch.setattr(builder, "build_full_atom_array", lambda: atoms.copy())
+    monkeypatch.setattr(builder, "add_bonds_between_entities", lambda array: array)
+    monkeypatch.setattr(builder, "add_atom_array_attributes", lambda array, _: array)
+    actual = builder.get_atom_array()
+    name, element, code = ("SE", "SE", "MSE") if preserve else ("SD", "S", "MET")
+    selected = actual.atom_name == name
+    assert selected.sum() == 1
+    assert actual.element[selected].tolist() == [element]
+    assert set(actual.res_name) == {code}
