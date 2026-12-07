@@ -126,3 +126,32 @@ def test_coordinate_targets_reach_final_template_features(tmp_path, monkeypatch)
         InferenceTemplateFeaturizer.make_template_feature(
             job["sequences"], concatenate([atoms, other]), require_templates=True
         )
+
+
+def test_explicit_coordination_rejects_before_native_parser(tmp_path, monkeypatch):
+    from biotite.structure import BondType, concatenate
+    from biotite.structure.info import residue
+    from biotite.structure.io.pdbx import set_structure
+
+    from opendde.data.inference import annotated_cif as adapter
+
+    donor, ion = residue("HIS"), residue("ZN")
+    donor = donor[donor.element != "H"]
+    donor.chain_id[:] = "A"
+    ion.chain_id[:] = "Z"
+    array = concatenate([donor, ion])
+    nitrogen = list(array.atom_name).index("NE2")
+    zinc = list(array.element).index("ZN")
+    array.bonds.add_bond(nitrogen, zinc, BondType.COORDINATION)
+    cif = CIFFile()
+    set_structure(cif, array)
+    assert cif.block["struct_conn"]["conn_type_id"].as_array(str).tolist() == ["metalc"]
+    source = tmp_path / "coordination.cif"
+    cif.write(source)
+
+    def unexpected_parse(*args, **kwargs):
+        pytest.fail("Coordination input reached a parser that drops its constraints")
+
+    monkeypatch.setattr(adapter.MMCIFParser, "get_structure", unexpected_parse)
+    with pytest.raises(ValueError, match="metal coordination constraints"):
+        adapter.annotated_cif_to_input_json(source)

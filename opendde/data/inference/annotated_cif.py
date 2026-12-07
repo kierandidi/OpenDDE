@@ -170,6 +170,9 @@ def annotated_cif_to_input_json(
     path = Path(mmcif_file)
     parser = MMCIFParser(str(path))
     block = parser.cif.block
+    links = block.get("struct_conn")
+    if links is not None and (links["conn_type_id"].as_array(str) == "metalc").any():
+        raise ValueError("Explicit metal coordination constraints are not supported")
     atoms = parser.get_structure("first", model=1, bond_lenth_threshold=None)
     chain_types = {
         "polypeptide(L)": "proteinChain",
