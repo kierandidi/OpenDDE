@@ -271,3 +271,31 @@ def test_native_sequence_preserves_modified_component(
         assert entity["modifications"] == [{"ptmPosition": 1, "ptmType": "CCD_" + residue}]
     else:
         assert "modifications" not in entity
+
+
+@pytest.mark.parametrize("indices,values,error", [
+    ([-1], [[np.nan] * 3], "Ambiguous atom indices"),
+    ([999], [[np.nan] * 3], "Ambiguous atom indices"),
+    ([0, 0], [[np.nan] * 3] * 2, "Ambiguous atom indices"),
+    ([0], [[1.0, np.nan, 3.0]], "Partially defined"),
+    ([0], [[np.inf] * 3], "Partially defined"),
+    ([0], [[np.nan] * 3], None),
+])
+def test_coordinate_annotations_validate_even_when_unset(tmp_path, indices, values, error):
+    from biotite.structure.info import residue
+    from biotite.structure.io.pdbx import set_structure
+
+    cif = CIFFile()
+    set_structure(cif, residue("ALA"))
+    path = tmp_path / "input.cif"
+    cif.write(path)
+    expected = annotated_cif_to_input_json(path)
+    cif.block["condition_coordinate_1_atom"] = CIFCategory({
+        "idx0": indices, **{f"val{i}": np.array(values)[:, i] for i in range(3)}
+    })
+    cif.write(path)
+    if error:
+        with pytest.raises(ValueError, match=error):
+            annotated_cif_to_input_json(path)
+    else:
+        assert annotated_cif_to_input_json(path) == expected
