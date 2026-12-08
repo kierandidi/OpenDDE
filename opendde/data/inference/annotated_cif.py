@@ -14,7 +14,6 @@ from opendde.data.constants import ATOM37_ORDER, STD_RESIDUES
 from opendde.data.core import ccd
 from opendde.data.core.parser import MMCIFParser
 
-
 _Chains = dict[str, tuple[int, str, dict]]
 
 
@@ -140,6 +139,8 @@ def _coordinate_templates(
         mask = np.zeros((n, 37), dtype=np.int32)
         for row in rows:
             atom = atoms.atom_name[row]
+            if atoms.res_name[row] == "MSE" and atom == "SE":
+                atom = "SD"  # Native methionine template slot; query chemistry stays MSE.
             # Terminal OXT is not part of the model's atom37 template vocabulary.
             if atom == "OXT":
                 continue
@@ -241,6 +242,7 @@ def annotated_cif_to_input_json(
     _coordinate_templates(block, atoms, positions, chains)
     return {
         "name": sample_name or path.stem,
+        "preserveMse": True,
         "sequences": sequences,
         "covalent_bonds": _fixed_assembly_bonds(atoms, positions, chains),
     }
