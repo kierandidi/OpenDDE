@@ -140,6 +140,7 @@ def test_coordinate_targets_reach_final_template_features(tmp_path, monkeypatch)
 @pytest.mark.parametrize("breaks", [None, [1]])
 def test_native_builder_and_writer_preserve_polymer_breaks(monkeypatch, breaks):
     from biotite.structure.info import residue
+
     from opendde.data.inference import json_parser as native
     from opendde.data.utils import CIFWriter
 
@@ -171,6 +172,7 @@ def test_native_builder_and_writer_preserve_polymer_breaks(monkeypatch, breaks):
 )
 def test_declared_ester_replaces_only_overvalent_peptide(monkeypatch, kind):
     from biotite.structure import AtomArray, BondList
+
     from opendde.data.inference import json_to_feature as native
 
     # Full heavy-atom carbonyl graph distinguishes ester replacement from N-H replacement.
@@ -271,3 +273,77 @@ def test_native_sequence_preserves_modified_component(
         assert entity["modifications"] == [{"ptmPosition": 1, "ptmType": "CCD_" + residue}]
     else:
         assert "modifications" not in entity
+
+
+@pytest.mark.parametrize("indices,values,error", [
+    ([-1], [[np.nan] * 3], "Ambiguous atom indices"),
+    ([999], [[np.nan] * 3], "Ambiguous atom indices"),
+    ([0, 0], [[np.nan] * 3] * 2, "Ambiguous atom indices"),
+    ([0], [[1.0, np.nan, 3.0]], "Partially defined"),
+    ([0], [[np.inf] * 3], "Partially defined"),
+    ([0], [[np.nan] * 3], None),
+])
+def test_coordinate_annotations_validate_even_when_unset(tmp_path, indices, values, error):
+    from biotite.structure.info import residue
+    from biotite.structure.io.pdbx import set_structure
+
+    cif = CIFFile()
+    set_structure(cif, residue("ALA"))
+    path = tmp_path / "input.cif"
+    cif.write(path)
+    expected = annotated_cif_to_input_json(path)
+    cif.block["condition_coordinate_1_atom"] = CIFCategory({
+        "idx0": indices, **{f"val{i}": np.array(values)[:, i] for i in range(3)}
+    })
+    cif.write(path)
+    if error:
+        with pytest.raises(ValueError, match=error):
+            annotated_cif_to_input_json(path)
+    else:
+        assert annotated_cif_to_input_json(path) == expected
+
+
+@pytest.mark.parametrize("preserve", [False, True])
+def test_fixed_selenomethionine_keeps_selenium(monkeypatch, preserve):
+    from biotite.structure.info import residue
+
+    from opendde.data.inference import json_to_feature as native
+
+    atoms = residue("MSE")
+    atoms = atoms[atoms.element != "H"]
+    builder = object.__new__(native.SampleDictToFeatures)
+    builder.single_sample_dict = {"preserveMse": True} if preserve else {}
+    builder.entity_poly_type = {"1": "polypeptide(L)"}
+    monkeypatch.setattr(builder, "build_full_atom_array", lambda: atoms.copy())
+    monkeypatch.setattr(builder, "add_bonds_between_entities", lambda array: array)
+    monkeypatch.setattr(builder, "add_atom_array_attributes", lambda array, _: array)
+    actual = builder.get_atom_array()
+    name, element, code = ("SE", "SE", "MSE") if preserve else ("SD", "S", "MET")
+    selected = actual.atom_name == name
+    assert selected.sum() == 1
+    assert actual.element[selected].tolist() == [element]
+    assert set(actual.res_name) == {code}
+
+
+def test_mse_template_uses_saved_selenium_coordinates():
+    from biotite.structure.info import residue
+    from biotite.structure.io.pdbx import set_structure
+
+    from opendde.data.constants import ATOM37_ORDER
+    from opendde.data.inference.annotated_cif import _coordinate_templates
+
+    atoms = residue("MSE")
+    atoms = atoms[(atoms.element != "H") & (atoms.atom_name != "OXT")]
+    atoms.chain_id[:] = "A"
+    cif = CIFFile()
+    set_structure(cif, atoms)
+    targets = atoms.coord + 10
+    cif.block["condition_coordinate_1_atom"] = CIFCategory({
+        "idx0": np.arange(len(atoms)),
+        **{f"val{i}": targets[:, i] for i in range(3)},
+    })
+    entity = {"sequence": "M"}
+    _coordinate_templates(cif.block, atoms, np.ones(len(atoms), int), {"A": (1, "proteinChain", entity)})
+    template = entity["templates"][0]
+    assert np.sum(template["atomMask"]) == len(atoms)
+    np.testing.assert_allclose(template["atomPositions"][0][ATOM37_ORDER["SD"]], targets[atoms.atom_name == "SE"][0])

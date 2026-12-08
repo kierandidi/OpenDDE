@@ -7,14 +7,18 @@ import gzip
 from pathlib import Path
 
 import numpy as np
-from biotite.structure import get_residue_starts
+from biotite.structure import AtomArray, get_residue_starts
+from biotite.structure.io.pdbx import CIFBlock
 
 from opendde.data.constants import ATOM37_ORDER, STD_RESIDUES
 from opendde.data.core import ccd
 from opendde.data.core.parser import MMCIFParser
 
+_Chains = dict[str, tuple[int, str, dict]]
 
-def _read_chain_references(block, directory, chains):
+
+def _read_chain_references(block: CIFBlock, directory: Path, chains: _Chains) -> None:
+    """Attach per-chain MSA and template files, relative to the input CIF."""
     for category, field in (
         ("msa_paths_by_chain_id", "unpairedMsa"),
         ("template_hits_by_chain_id", "templatesPath"),
@@ -44,7 +48,10 @@ def _read_chain_references(block, directory, chains):
                     entity[field] = msa.read()
 
 
-def _fixed_assembly_bonds(atoms, positions, chains):
+def _fixed_assembly_bonds(
+    atoms: AtomArray, positions: np.ndarray, chains: _Chains
+) -> list[dict]:
+    """Keep explicit links; native builders supply consecutive polymer bonds."""
     bonds = []
     edges = atoms.bonds.as_array()
     left_atom, right_atom = edges[:, 0], edges[:, 1]
@@ -95,13 +102,10 @@ def _fixed_assembly_bonds(atoms, positions, chains):
     return bonds
 
 
-def _coordinate_templates(block, atoms, positions, chains):
+def _coordinate_templates(
+    block: CIFBlock, atoms: AtomArray, positions: np.ndarray, chains: _Chains
+) -> None:
     """Use the annotated atom targets, never unselected atom_site coordinates."""
-    groups = block.get("condition_CoordinateGroup_1_atom")
-    if groups is not None and (groups["val"].as_array(int) > 0).any():
-        raise ValueError(
-            "Normalize internal coordinate groups before building templates"
-        )
     coords = block.get("condition_coordinate_1_atom")
     if coords is None:
         return
@@ -110,8 +114,6 @@ def _coordinate_templates(block, atoms, positions, chains):
     active = np.isfinite(values).all(axis=1)
     if not np.all(active | np.isnan(values).all(axis=1)):
         raise ValueError("Partially defined coordinate annotation")
-    if not active.any():
-        return
     if (
         block["atom_site"].row_count != len(atoms)
         or (indices < 0).any()
@@ -119,6 +121,8 @@ def _coordinate_templates(block, atoms, positions, chains):
         or len(np.unique(indices)) != len(indices)
     ):
         raise ValueError("Ambiguous atom indices in the coordinate annotation")
+    if not active.any():
+        return
     xyz = np.full((len(atoms), 3), np.nan)
     xyz[indices[active]] = values[active]
     selected = np.isfinite(xyz).all(axis=1)
@@ -135,6 +139,8 @@ def _coordinate_templates(block, atoms, positions, chains):
         mask = np.zeros((n, 37), dtype=np.int32)
         for row in rows:
             atom = atoms.atom_name[row]
+            if atoms.res_name[row] == "MSE" and atom == "SE":
+                atom = "SD"  # Native methionine template slot; query chemistry stays MSE.
             # Terminal OXT is not part of the model's atom37 template vocabulary.
             if atom == "OXT":
                 continue
@@ -170,6 +176,11 @@ def annotated_cif_to_input_json(
     path = Path(mmcif_file)
     parser = MMCIFParser(str(path))
     block = parser.cif.block
+    groups = block.get("condition_CoordinateGroup_1_atom")
+    if groups is not None and (groups["val"].as_array(int) > 0).any():
+        raise ValueError(
+            "Normalize internal coordinate groups before building templates"
+        )
     atoms = parser.get_structure("first", model=1, bond_lenth_threshold=None)
     chain_types = {
         "polypeptide(L)": "proteinChain",
@@ -231,6 +242,7 @@ def annotated_cif_to_input_json(
     _coordinate_templates(block, atoms, positions, chains)
     return {
         "name": sample_name or path.stem,
+        "preserveMse": True,
         "sequences": sequences,
         "covalent_bonds": _fixed_assembly_bonds(atoms, positions, chains),
     }
